@@ -329,30 +329,34 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
         if (text.isEmpty()) return
         clientScope.launch {
             try {
-                val cursor = text.length
-                val textFieldStatus = Remotemessage.RemoteTextFieldStatus.newBuilder()
-                    .setCounterField(fieldCounter)
-                    .setValue(text)
-                    .setStart(cursor)
-                    .setEnd(cursor)
-                    .build()
-
-                val editInfo = Remotemessage.RemoteEditInfo.newBuilder()
-                    .setInsert(1)
-                    .setTextFieldStatus(textFieldStatus)
-                    .build()
-
-                val batchEdit = Remotemessage.RemoteImeBatchEdit.newBuilder()
-                    .setImeCounter(imeCounter)
-                    .setFieldCounter(fieldCounter)
-                    .addEditInfo(editInfo)
-                    .build()
-
-                val msg = Remotemessage.RemoteMessage.newBuilder()
-                    .setRemoteImeBatchEdit(batchEdit)
-                    .build()
-
-                VarintFraming.sendFramedMessage(msg.toByteArray(), out)
+                val K = Remotemessage.RemoteKeyCode.valueOf("KEYCODE_SHIFT_LEFT")
+                fun send(code: Remotemessage.RemoteKeyCode, dir: Remotemessage.RemoteDirection) {
+                    val m = Remotemessage.RemoteMessage.newBuilder()
+                        .setRemoteKeyInject(
+                            Remotemessage.RemoteKeyInject.newBuilder()
+                                .setKeyCode(code).setDirection(dir),
+                        ).build()
+                    VarintFraming.sendFramedMessage(m.toByteArray(), out)
+                }
+                val punct = mapOf(
+                    ' ' to "SPACE", '.' to "PERIOD", ',' to "COMMA", '-' to "MINUS",
+                    '@' to "AT", '/' to "SLASH", '\'' to "APOSTROPHE", ';' to "SEMICOLON",
+                    '=' to "EQUALS", '+' to "PLUS", '*' to "STAR", '#' to "POUND",
+                    '\\' to "BACKSLASH", '`' to "GRAVE",
+                )
+                for (ch in text) {
+                    val name = when {
+                        ch.isLetter() && ch.code < 128 -> ch.uppercaseChar().toString()
+                        ch.isDigit() && ch.code < 128 -> ch.toString()
+                        else -> punct[ch]
+                    } ?: continue
+                    val code = Remotemessage.RemoteKeyCode.valueOf("KEYCODE_$name")
+                    val shift = ch.isUpperCase()
+                    if (shift) send(K, Remotemessage.RemoteDirection.START_LONG)
+                    send(code, Remotemessage.RemoteDirection.SHORT)
+                    if (shift) send(K, Remotemessage.RemoteDirection.END_LONG)
+                    delay(30)
+                }
             } catch (_: Exception) {}
         }
     }
