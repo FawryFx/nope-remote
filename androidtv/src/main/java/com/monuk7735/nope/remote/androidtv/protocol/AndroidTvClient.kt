@@ -295,6 +295,9 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
             if (msg.remoteImeKeyInject.hasAppInfo()) {
                 _currentApp.value = msg.remoteImeKeyInject.appInfo.appPackage
             }
+            if (msg.remoteImeKeyInject.hasTextFieldStatus()) {
+                fieldCounter = msg.remoteImeKeyInject.textFieldStatus.counterField
+            }
         } else if (msg.hasRemoteSetVolumeLevel()) {
             val vol = msg.remoteSetVolumeLevel
             _volumeState.value = VolumeState(
@@ -329,35 +332,39 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
         if (text.isEmpty()) return
         clientScope.launch {
             try {
-                val K = Remotemessage.RemoteKeyCode.valueOf("KEYCODE_SHIFT_LEFT")
-                fun send(code: Remotemessage.RemoteKeyCode, dir: Remotemessage.RemoteDirection) {
-                    val m = Remotemessage.RemoteMessage.newBuilder()
-                        .setRemoteKeyInject(
-                            Remotemessage.RemoteKeyInject.newBuilder()
-                                .setKeyCode(code).setDirection(dir),
-                        ).build()
-                    VarintFraming.sendFramedMessage(m.toByteArray(), out)
+                fun ByteArray.lenPrefixed(tag: Int): ByteArray {
+                    val o = java.io.ByteArrayOutputStream()
+                    o.write(tag)
+                    VarintFraming.writeVarint(size, o)
+                    o.write(this)
+                    return o.toByteArray()
                 }
-                val punct = mapOf(
-                    ' ' to "SPACE", '.' to "PERIOD", ',' to "COMMA", '-' to "MINUS",
-                    '@' to "AT", '/' to "SLASH", '\'' to "APOSTROPHE", ';' to "SEMICOLON",
-                    '=' to "EQUALS", '+' to "PLUS", '*' to "STAR", '#' to "POUND",
-                    '\\' to "BACKSLASH", '`' to "GRAVE",
-                )
-                for (ch in text) {
-                    val name = when {
-                        ch.isLetter() && ch.code < 128 -> ch.uppercaseChar().toString()
-                        ch.isDigit() && ch.code < 128 -> ch.toString()
-                        else -> punct[ch]
-                    } ?: continue
-                    val code = Remotemessage.RemoteKeyCode.valueOf("KEYCODE_$name")
-                    val shift = ch.isUpperCase()
-                    if (shift) send(K, Remotemessage.RemoteDirection.START_LONG)
-                    send(code, Remotemessage.RemoteDirection.SHORT)
-                    if (shift) send(K, Remotemessage.RemoteDirection.END_LONG)
-                    delay(30)
+                fun intField(tag: Int, v: Int): ByteArray {
+                    val o = java.io.ByteArrayOutputStream()
+                    o.write(tag)
+                    VarintFraming.writeVarint(v, o)
+                    return o.toByteArray()
                 }
-            } catch (_: Exception) {}
+                val cursor = (text.length - 1).coerceAtLeast(0)
+                // RemoteImeObject { start=1, end=2, value=3 }
+                val obj = intField(0x08, cursor) + intField(0x10, cursor) +
+                    text.toByteArray(Charsets.UTF_8).lenPrefixed(0x1A)
+                // RemoteEditInfo { insert=2, text_field_status=3 }
+                val edit = intField(0x10, 1) + obj.lenPrefixed(0x1A)
+                // RemoteImeBatchEdit { ime_counter=1, field_counter=2, edit_info=3 }
+                val batch = intField(0x08, imeCounter) + intField(0x10, fieldCounter) +
+                    edit.lenPrefixed(0x1A)
+                // RemoteMessage { remote_ime_batch_edit = 21 }
+                val o = java.io.ByteArrayOutputStream()
+                o.write(0xAA)
+                o.write(0x01)
+                VarintFraming.writeVarint(batch.size, o)
+                o.write(batch)
+                VarintFraming.sendFramedMessage(o.toByteArray(), out)
+                imeCounter++
+            } catch (e: Exception) {
+                Log.w(TAG, "sendText failed", e)
+            }
         }
     }
 
