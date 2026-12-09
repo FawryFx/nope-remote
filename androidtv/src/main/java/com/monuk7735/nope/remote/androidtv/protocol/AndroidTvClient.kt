@@ -119,6 +119,8 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
     private val clientScope = CoroutineScope(Dispatchers.IO + Job())
 
     @Volatile
+    private var hasImeCounter = false
+    private var hasFieldCounter = false
     private var imeCounter: Int = 0
 
     @Volatile
@@ -289,14 +291,23 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
         } else if (msg.hasRemoteError()) {
             Log.w(TAG, "Received remote error from TV: value=${msg.remoteError.value}")
         } else if (msg.hasRemoteImeBatchEdit()) {
-            imeCounter = msg.remoteImeBatchEdit.imeCounter
-            fieldCounter = msg.remoteImeBatchEdit.fieldCounter
+            if (!hasImeCounter) imeCounter = msg.remoteImeBatchEdit.imeCounter
+            if (!hasFieldCounter) fieldCounter = msg.remoteImeBatchEdit.fieldCounter
         } else if (msg.hasRemoteImeKeyInject()) {
-            if (msg.remoteImeKeyInject.hasAppInfo()) {
-                _currentApp.value = msg.remoteImeKeyInject.appInfo.appPackage
+            val inj = msg.remoteImeKeyInject
+            if (inj.hasAppInfo()) {
+                _currentApp.value = inj.appInfo.appPackage
+                imeCounter = inj.appInfo.counter
+                hasImeCounter = imeCounter != 0
             }
-            if (msg.remoteImeKeyInject.hasTextFieldStatus()) {
-                fieldCounter = msg.remoteImeKeyInject.textFieldStatus.counterField
+            if (inj.hasTextFieldStatus()) {
+                fieldCounter = inj.textFieldStatus.counterField
+                hasFieldCounter = fieldCounter != 0
+            }
+        } else if (msg.hasRemoteImeShowRequest()) {
+            if (msg.remoteImeShowRequest.hasRemoteTextFieldStatus()) {
+                fieldCounter = msg.remoteImeShowRequest.remoteTextFieldStatus.counterField
+                hasFieldCounter = true
             }
         } else if (msg.hasRemoteSetVolumeLevel()) {
             val vol = msg.remoteSetVolumeLevel
@@ -345,23 +356,20 @@ class AndroidTvClient(private val sslManager: AndroidTvSslManager) {
                     VarintFraming.writeVarint(v, o)
                     return o.toByteArray()
                 }
-                val cursor = (text.length - 1).coerceAtLeast(0)
+                val cursor = text.length
                 // RemoteImeObject { start=1, end=2, value=3 }
                 val obj = intField(0x08, cursor) + intField(0x10, cursor) +
                     text.toByteArray(Charsets.UTF_8).lenPrefixed(0x1A)
-                // RemoteEditInfo { insert=2, text_field_status=3 }
-                val edit = intField(0x10, 1) + obj.lenPrefixed(0x1A)
-                // RemoteImeBatchEdit { ime_counter=1, field_counter=2, edit_info=3 }
+                // RemoteEditInfo { insert=1, text_field_status=2 } (layout verified against androidtvremote2)
+                val edit = intField(0x08, 1) + obj.lenPrefixed(0x12) // insert=1, status=2
                 val batch = intField(0x08, imeCounter) + intField(0x10, fieldCounter) +
                     edit.lenPrefixed(0x1A)
-                // RemoteMessage { remote_ime_batch_edit = 21 }
                 val o = java.io.ByteArrayOutputStream()
-                o.write(0xAA)
+                o.write(0xAA) // RemoteMessage.remote_ime_batch_edit = 21
                 o.write(0x01)
                 VarintFraming.writeVarint(batch.size, o)
                 o.write(batch)
                 VarintFraming.sendFramedMessage(o.toByteArray(), out)
-                imeCounter++
             } catch (e: Exception) {
                 Log.w(TAG, "sendText failed", e)
             }
